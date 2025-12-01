@@ -1,0 +1,579 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "logicapp_name": {
+            "defaultValue": "la-a365ov-reliability",
+            "type": "string"
+        },
+        
+        "loganalyticsconnectionid": {
+            "type": "string"
+        }
+    },
+    "variables": {
+                "TenantID": "[tenant().tenantId]",
+                "azureLogAnalyticsApiId": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azureloganalyticsdatacollector')]",
+                "AzureLogAnalyticsConnectionName": "[concat('conn-a365ov-loganalytics-', guid(deployment().name))]"
+    
+    },
+    "resources": [
+        {
+            "type": "Microsoft.Logic/workflows",
+            "apiVersion": "2017-07-01",
+            "name": "[parameters('logicapp_name')]",
+            "location": "[resourceGroup().location]",
+            "identity": {
+                "type": "SystemAssigned"
+            },
+            "properties": {
+                "state": "Enabled",
+                "definition": {
+                    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                        "Tenant ID": {
+                            "defaultValue": "[variables('TenantID')]",
+                            "type": "String"
+                        },
+                        "LogTableName": {
+                            "defaultValue": "ReliabilityRecommendations",
+                            "type": "String"
+                        },
+                        "$connections": {
+                            "defaultValue": {},
+                            "type": "Object"
+                        }
+                    },
+                    "triggers": {
+                        "Recurrence": {
+                            "recurrence": {
+                                "interval": 4,
+                                "frequency": "Hour",
+                                "timeZone": "Turkey Standard Time"
+                            },
+                            "evaluatedRecurrence": {
+                                "interval": 4,
+                                "frequency": "Hour",
+                                "timeZone": "Turkey Standard Time"
+                            },
+                            "type": "Recurrence"
+                        }
+                    },
+                    "actions": {
+                        "HTTP_-_Get_Subscriptions": {
+                            "runAfter": {
+                                "Initialize_variable_-_KQL_Queries": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Http",
+                            "inputs": {
+                                "uri": "https://management.azure.com/subscriptions?api-version=2020-01-01",
+                                "method": "GET",
+                                "authentication": {
+                                    "type": "ManagedServiceIdentity"
+                                }
+                            },
+                            "runtimeConfiguration": {
+                                "contentTransfer": {
+                                    "transferMode": "Chunked"
+                                }
+                            }
+                        },
+                        "Parse_JSON_-_Subscription_Response": {
+                            "runAfter": {
+                                "HTTP_-_Get_Subscriptions": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "ParseJson",
+                            "inputs": {
+                                "content": "@body('HTTP_-_Get_Subscriptions')",
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "value": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string"
+                                                    },
+                                                    "authorizationSource": {
+                                                        "type": "string"
+                                                    },
+                                                    "managedByTenants": {
+                                                        "type": "array"
+                                                    },
+                                                    "tags": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "Environment": {
+                                                                "type": "string"
+                                                            }
+                                                        }
+                                                    },
+                                                    "subscriptionId": {
+                                                        "type": "string"
+                                                    },
+                                                    "tenantId": {
+                                                        "type": "string"
+                                                    },
+                                                    "displayName": {
+                                                        "type": "string"
+                                                    },
+                                                    "state": {
+                                                        "type": "string"
+                                                    },
+                                                    "subscriptionPolicies": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "locationPlacementId": {
+                                                                "type": "string"
+                                                            },
+                                                            "quotaId": {
+                                                                "type": "string"
+                                                            },
+                                                            "spendingLimit": {
+                                                                "type": "string"
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "authorizationSource",
+                                                    "managedByTenants",
+                                                    "subscriptionId",
+                                                    "tenantId",
+                                                    "displayName",
+                                                    "state",
+                                                    "subscriptionPolicies"
+                                                ]
+                                            }
+                                        },
+                                        "count": {
+                                            "type": "object",
+                                            "properties": {
+                                                "type": {
+                                                    "type": "string"
+                                                },
+                                                "value": {
+                                                    "type": "integer"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "For_each_-_subscription_loop": {
+                            "foreach": "@body('Parse_JSON_-_Subscription_Response')?['value']",
+                            "actions": {
+                                "Compose_-_show_subscriptionid": {
+                                    "type": "Compose",
+                                    "inputs": "@items('For_each_-_subscription_loop')['subscriptionId']"
+                                },
+                                "Set_variable_-_subscriptionId": {
+                                    "runAfter": {
+                                        "Compose_-_Subscription_ResourceID": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                        "name": "subscriptionId",
+                                        "value": "@outputs('Compose_-_show_subscriptionid')"
+                                    }
+                                },
+                                "For_each_-_KQL_loop": {
+                                    "foreach": "@variables('KqlQueries')",
+                                    "actions": {
+                                        "Compose_-_show_query": {
+                                            "type": "Compose",
+                                            "inputs": "@items('For_each_-_KQL_loop')['Query']"
+                                        },
+                                        "HTTP_-_Run_the_Query": {
+                                            "runAfter": {
+                                                "Compose_-_show_current_subscriptionid": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "Http",
+                                            "inputs": {
+                                                "uri": "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01",
+                                                "method": "POST",
+                                                "body": {
+                                                    "query": "@{items('For_each_-_KQL_loop')['Query']}",
+                                                    "subscriptions": [
+                                                        "@{outputs('Compose_-_show_current_subscriptionid')}"
+                                                    ]
+                                                },
+                                                "authentication": {
+                                                    "type": "ManagedServiceIdentity"
+                                                }
+                                            },
+                                            "runtimeConfiguration": {
+                                                "contentTransfer": {
+                                                    "transferMode": "Chunked"
+                                                }
+                                            }
+                                        },
+                                        "Parse_JSON_-_KQL_Response": {
+                                            "runAfter": {
+                                                "HTTP_-_Run_the_Query": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "ParseJson",
+                                            "inputs": {
+                                                "content": "@body('HTTP_-_Run_the_Query')",
+                                                "schema": {
+                                                    "type": "object",
+                                                    "properties": {
+                                                        "totalRecords": {
+                                                            "type": "integer"
+                                                        },
+                                                        "count": {
+                                                            "type": "integer"
+                                                        },
+                                                        "data": {
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "Recommendation": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "ImpactedResourceCount": {
+                                                                        "type": "integer"
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "Recommendation",
+                                                                    "ImpactedResourceCount"
+                                                                ]
+                                                            }
+                                                        },
+                                                        "facets": {
+                                                            "type": "array"
+                                                        },
+                                                        "resultTruncated": {
+                                                            "type": "string"
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        "For_each_-_recommendation": {
+                                            "foreach": "@body('Parse_JSON_-_KQL_Response')?['data']",
+                                            "actions": {
+                                                "Append_to_array_-_AllRecommendations": {
+                                                    "runAfter": {
+                                                        "Compose_-_add_workflow_run_id": [
+                                                            "Succeeded"
+                                                        ]
+                                                    },
+                                                    "type": "AppendToArrayVariable",
+                                                    "inputs": {
+                                                        "name": "AllRecommendations",
+                                                        "value": "@outputs('Compose_-_add_workflow_run_id')"
+                                                    }
+                                                },
+                                                "Compose_-_add_subscriptionId": {
+                                                    "type": "Compose",
+                                                    "inputs": "@setProperty(items('For_each_-_recommendation'),'subscriptionId',outputs('Compose_-_show_current_subscriptionid'))"
+                                                },
+                                                "Compose_-_add_subscription_displayName": {
+                                                    "runAfter": {
+                                                        "Compose_-_add_subscriptionId": [
+                                                            "Succeeded"
+                                                        ]
+                                                    },
+                                                    "type": "Compose",
+                                                    "inputs": "@setProperty(outputs('Compose_-_add_subscriptionId'),'subscriptionDisplayName',outputs('Compose_-_Subscription_displayName'))"
+                                                },
+                                                "Compose_-_add_subscription_resourceID": {
+                                                    "runAfter": {
+                                                        "Compose_-_add_subscription_displayName": [
+                                                            "Succeeded"
+                                                        ]
+                                                    },
+                                                    "type": "Compose",
+                                                    "inputs": "@setProperty(outputs('Compose_-_add_subscription_displayName'),'subscriptionResourceId',outputs('Compose_-_Subscription_ResourceID'))"
+                                                },
+                                                "Compose_-_add_workflow_run_id": {
+                                                    "runAfter": {
+                                                        "Compose_-_add_subscription_resourceID": [
+                                                            "Succeeded"
+                                                        ]
+                                                    },
+                                                    "type": "Compose",
+                                                    "inputs": "@setProperty(outputs('Compose_-_add_subscription_resourceID'),'runId',outputs('Workflow_Info')?['run']?['name'])"
+                                                }
+                                            },
+                                            "runAfter": {
+                                                "Parse_JSON_-_KQL_Response": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "Foreach"
+                                        },
+                                        "Compose_-_show_current_subscriptionid": {
+                                            "runAfter": {
+                                                "Compose_-_show_query": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "Compose",
+                                            "inputs": "@outputs('Compose_-_show_subscriptionid')"
+                                        }
+                                    },
+                                    "runAfter": {
+                                        "Set_variable_-_subscriptionId": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Foreach"
+                                },
+                                "Compose_-_Subscription_displayName": {
+                                    "runAfter": {
+                                        "Compose_-_show_subscriptionid": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "@items('For_each_-_subscription_loop')['displayName']"
+                                },
+                                "Compose_-_Subscription_ResourceID": {
+                                    "runAfter": {
+                                        "Compose_-_Subscription_displayName": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "@items('For_each_-_subscription_loop')['id']"
+                                }
+                            },
+                            "runAfter": {
+                                "Initialize_variable_-_AllRecommendations": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Foreach"
+                        },
+                        "Initialize_variable_-_subscriptionId": {
+                            "runAfter": {
+                                "Parse_JSON_-_Subscription_Response": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
+                                        "name": "subscriptionId",
+                                        "type": "string",
+                                        "value": "\"\""
+                                    }
+                                ]
+                            }
+                        },
+                        "Initialize_variable_-_KQL_Queries": {
+                            "runAfter": {
+                                "Workflow_Info": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
+                                        "name": "KqlQueries",
+                                        "type": "array",
+                                        "value": [
+                                            {
+                                                "Recommendation": "Business-critical Resources without Availability Zones",
+                                                "Query": "Resources\n| where type =~ 'Microsoft.Compute/virtualMachines'\n| where isnull(zones)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)  \n| project Recommendation = \"Business-critical Resources without Availability Zones\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Business-critical servers without backups",
+                                                "Query": "resources\n| where type =~ 'Microsoft.Compute/virtualMachines'\n| project name, id, tags\n| join kind=leftouter (\n    recoveryservicesresources\n    | where type =~ 'Microsoft.RecoveryServices/vaults/backupFabrics/protectionContainers/protectedItems'\n    | where properties.dataSourceInfo.datasourceType =~ 'Microsoft.Compute/virtualMachines'\n    | project idBackupEnabled=properties.sourceResourceId\n    | extend name=strcat_array(array_slice(split(idBackupEnabled, '/'), 8, -1), '/')\n) on name\n| where isnull(idBackupEnabled)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id) \n| project Recommendation = \"Business-critical servers without backups\", ImpactedResourceCount,ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Business-critical SQL databases without backup redundancy",
+                                                "Query": "resources\n| where type =~ 'Microsoft.Sql/managedInstances'\n| extend backupredundancy=properties.storageAccountType\n| extend ServiceTier = sku.tier\n| where backupredundancy != 'GeoZone'\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id) \n| project Recommendation = \"Business-critical SQL databases without backup redundancy\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Have at least 2 nodes in your live system node pool",
+                                                "Query": "resources\n| where type == \"microsoft.containerservice/managedclusters\"\n| mv-expand agentPoolProfile = properties.agentPoolProfiles\n| extend taints = tostring(parse_json(agentPoolProfile.nodeTaints))\n| extend nodePool = tostring(parse_json(agentPoolProfile.name))\n| where taints has \"CriticalAddonsOnly=true:NoSchedule\" and  agentPoolProfile.minCount < 2\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id) \n| project Recommendation = \"Have at least 2 nodes in your live system node pool\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Untagged Resources",
+                                                "Query": "Resources\n| where isnull(tags) or isempty(tags)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Untagged Resources\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "VMs have an attached disk that is not in the Premium or Ultra sku tier",
+                                                "Query": "resources\n| where type =~ 'Microsoft.Compute/virtualMachines'\n| extend lname = tolower(name)\n| join kind=leftouter(resources\n    | where type =~ 'Microsoft.Compute/disks'\n    | where not(sku.tier =~ 'Premium') and not(sku.tier =~ 'Ultra')\n    | extend lname = tolower(tostring(split(managedBy, '/')[8]))\n    | project lname, name\n    | summarize disks = make_list(name) by lname) on lname\n| where isnotnull(disks)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"VMs have an attached disk that is not in the Premium or Ultra sku tier\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "VMS do not have maintenance configuration assigned",
+                                                "Query": "resources\n| extend resourceId = tolower(id)\n| project name, location, type, id, tags, resourceId, properties\n| where type =~ 'Microsoft.Compute/virtualMachines'\n| join kind=leftouter (\nmaintenanceresources\n| where type =~ \"microsoft.maintenance/configurationassignments\"\n| project planName = name, type, maintenanceProps = properties\n| extend resourceId = tostring(maintenanceProps.resourceId)\n) on resourceId\n| where isnull(maintenanceProps)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"VMS do not have maintenance configuration assigned\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Non-zone redundant SQL databases ",
+                                                "Query": "resources\n| where type =~ 'microsoft.sql/servers/databases'\n| where tolower(tostring(properties.zoneRedundant))=~'false'\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Non-zone redundant SQL databases \", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Non-zone redundant Cache for Redis instances",
+                                                "Query": "resources\n| where type =~ \"microsoft.cache/redis\"\n| where array_length(zones) <= 1 or isnull(zones)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Non-zone redundant Cache for Redis instances\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Managed Instance storage backup redundancy check – any server that is not configured for GZRS",
+                                                "Query": "resources\n| where type =~ 'Microsoft.Sql/managedInstances'\n| extend backupredundancy=properties.storageAccountType\n| extend ServiceTier = sku.tier\n| where backupredundancy != 'GeoZone'\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Managed Instance storage backup redundancy check – any server that is not configured for GZRS\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "SQL MI - Use Redirect connection type to accelerate application access",
+                                                "Query": "resources\n| where type =~ 'Microsoft.Sql/managedInstances'\n| extend connectionpolicy=properties.proxyOverride\n| where connectionpolicy != 'Redirect'\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"SQL MI - Use Redirect connection type to accelerate application access\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Azure Cosmos DB accounts that have less than 2 regions ",
+                                                "Query": "Resources\n| where type =~ 'Microsoft.DocumentDb/databaseAccounts'\n| where\n    array_length(properties.locations) < 2 or\n    (array_length(properties.locations) < 3 and properties.consistencyPolicy.defaultConsistencyLevel == 'Strong')\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Azure Cosmos DB accounts that have less than 2 regions \", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "AKS clusters that do not have any availability zones enabled or only use a single zone",
+                                                "Query": "resources\n| where type =~ \"Microsoft.ContainerService/managedClusters\"\n| project id, name, tags, location, pools = properties.agentPoolProfiles\n| mv-expand pool = pools\n| extend\n    numOfAvailabilityZones = iif(isnull(pool.availabilityZones), 0, array_length(pool.availabilityZones))\n| where numOfAvailabilityZones < 2\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"AKS clusters that do not have any availability zones enabled or only use a single zone\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "AKS clusters with auto-scaling disabled",
+                                                "Query": "resources\n| where type == \"microsoft.containerservice/managedclusters\"\n| extend autoScaling = tostring (parse_json(properties.agentPoolProfiles.[0].enableAutoScaling))\n| where autoScaling == \"false\"\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"AKS clusters with auto-scaling disabled\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": " AKS clusters that do not have backup enabled",
+                                                "Query": "resources\n| where type =~ 'Microsoft.ContainerService/managedClusters'\n| extend lname = tolower(name)\n| join kind=leftouter(recoveryservicesresources\n    | where type =~ 'microsoft.dataprotection/backupvaults/backupinstances'\n    | extend lname = tolower(tostring(split(properties.dataSourceInfo.resourceID, '/')[8]))\n    | extend protectionState = properties.currentProtectionState\n    | project lname, protectionState) on lname\n| where protectionState != 'ProtectionConfigured'\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \" AKS clusters that do not have backup enabled\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "AKS cluster with nodepools that do not have system pods labelled with CriticalAddonsOnly",
+                                                "Query": "resources\n| where type == \"microsoft.containerservice/managedclusters\"\n| mv-expand agentPoolProfile = properties.agentPoolProfiles\n| where agentPoolProfile.mode =~ 'System' // system node pools\n| extend taint = tostring(parse_json(agentPoolProfile.nodeTaints))\n| extend hasCriticalAddonsTaint = agentPoolProfile.kubeletConfig has 'CriticalAddonsOnly'\n| extend hasNodeLabel = agentPoolProfile.customNodeLabels has 'CriticalAddonsOnly'\n| extend hasCriticalAddonsOnly = hasCriticalAddonsTaint or hasNodeLabel or isempty(taint)\n| extend nodePool = tostring(parse_json(agentPoolProfile.name))\n| where hasCriticalAddonsOnly\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"AKS cluster with nodepools that do not have system pods labelled with CriticalAddonsOnly\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "AKS clusters not running on the Standard tier or the Premium tier",
+                                                "Query": "resources\n| where type =~ \"Microsoft.ContainerService/managedClusters\"\n| where sku.tier !in~ (\"Standard\", \"Premium\")\n| project recommendationId = \"0611251f-e70f-4243-8ddd-cfe894bec2e7\", id, name, tags, param1 = strcat(\"skuName: \", sku.name), param2 = strcat(\"skuTier: \", sku.tier)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"AKS clusters not running on the Standard tier or the Premium tier\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "AKS clusters where either Azure Monitor is not enabled and/or Container Insights is not enabled",
+                                                "Query": "resources\n|  where type == \"microsoft.containerservice/managedclusters\"\n|  extend azureMonitor = tostring(parse_json(properties.azureMonitorProfile.metrics.enabled))\n|  extend insights = tostring(parse_json(properties.addonProfiles.omsagent.enabled))\n|  where isempty(azureMonitor) or isempty(insights)\n|  project recommendationId=\"dcaf8128-94bd-4d53-9235-3a0371df6b74\",id, name, tags, param1=strcat(\"azureMonitorProfileEnabled: \", iff(isempty(azureMonitor), \"false\", azureMonitor)), param2=strcat(\"containerInsightsEnabled: \", iff(isempty(insights), \"false\", insights))\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"AKS clusters where either Azure Monitor is not enabled and/or Container Insights is not enabled\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Container Registries that are not using the Premium tier",
+                                                "Query": "resources\n| where type =~ \"microsoft.containerregistry/registries\"\n| where sku.name != \"Premium\"\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Container Registries that are not using the Premium tier\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Container Registries that do not have zone redundancy enabled",
+                                                "Query": "resources\n| where type =~ \"microsoft.containerregistry/registries\"\n| where properties.zoneRedundancy != \"Enabled\"\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Container Registries that do not have zone redundancy enabled\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Container Registries that do not have geo-replication enabled",
+                                                "Query": "resources\n| where type =~ \"microsoft.containerregistry/registries\"\n| project registryName = name, registryId = id, tags, primaryRegion = location\n| join kind=leftouter (\n    Resources\n    | where type =~ \"microsoft.containerregistry/registries/replications\"\n    | project replicationRegion=name, replicationId = id\n    | extend registryId=strcat_array(array_slice(split(replicationId, '/'), 0, -3), '/')\n    ) on registryId\n| project-away registryId1, replicationId\n| where isempty(replicationRegion)\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(registryId)\n| project Recommendation = \"Container Registries that do not have geo-replication enabled\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Key Vaults that do not have soft delete enabled.",
+                                                "Query": "resources\n| where type == \"microsoft.keyvault/vaults\"\n| where isnull(properties.enableSoftDelete) or properties.enableSoftDelete != \"true\"\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Key Vaults that do not have soft delete enabled.\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Key Vaults that do not have Purge Protection enabled.",
+                                                "Query": "resources\n| where type == \"microsoft.keyvault/vaults\"\n| where isnull(properties.enablePurgeProtection) or properties.enablePurgeProtection != \"true\"\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Key Vaults that do not have Purge Protection enabled.\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Storage accounts that are not using Zone or Region replication",
+                                                "Query": "Resources\n| where type =~ \"Microsoft.Storage/storageAccounts\"\n| where sku.name in~ (\"Standard_LRS\", \"Premium_LRS\")\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Storage accounts that are not using Zone or Region replication\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Azure App Service Plans that are not in the Standard, Premium, or IsolatedV2 SKU tiers",
+                                                "Query": "resources\n| where type =~ 'microsoft.web/serverfarms'\n| extend sku_tier = tostring(sku.tier)\n| where tolower(sku_tier) !contains \"standard\" and\n        tolower(sku_tier) !contains \"premium\" and\n        tolower(sku_tier) !contains \"isolatedv2\"\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Azure App Service Plans that are not in the Standard, Premium, or IsolatedV2 SKU tiers\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Azure App Service Plans that are not in the zone supported SKU tiers.",
+                                                "Query": "resources\n| where type =~ 'microsoft.web/serverfarms'\n| extend sku_tier = tostring(sku.tier)\n| where tolower(sku_tier) !contains \"premiumv2\" and\n        tolower(sku_tier) !contains \"premiumv3\"\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Azure App Service Plans that are not in the zone supported SKU tiers.\", ImpactedResourceCount, ImpactedResourceIds"
+                                            },
+                                            {
+                                                "Recommendation": "Virtual Network Gateway that do not have AZ in the SKU tier",
+                                                "Query": "resources\n| where type =~ \"Microsoft.Network/virtualNetworkGateways\"\n| where location in~ (\"australiaeast\", \"brazilsouth\", \"canadacentral\", \"centralindia\", \"centralus\", \"eastasia\", \"eastus\", \"eastus2\", \"francecentral\", \"germanywestcentral\", \"israelcentral\", \"italynorth\", \"japaneast\", \"japanwest\", \"koreacentral\", \"mexicocentral\", \"newzealandnorth\", \"northeurope\", \"norwayeast\", \"polandcentral\", \"qatarcentral\", \"southafricanorth\", \"southcentralus\", \"southeastasia\", \"spaincentral\", \"swedencentral\", \"switzerlandnorth\", \"uaenorth\", \"uksouth\", \"westeurope\", \"westus2\", \"westus3\", \"usgovvirginia\", \"chinanorth3\")\n| where properties.gatewayType == \"Vpn\"\n| where properties.sku.tier !contains 'AZ'\n| summarize ImpactedResourceCount = count(), ImpactedResourceIds = make_list(id)\n| project Recommendation = \"Virtual Network Gateway that do not have AZ in the SKU tier\", ImpactedResourceCount, ImpactedResourceIds"
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }
+                        },
+                        "Initialize_variable_-_AllRecommendations": {
+                            "runAfter": {
+                                "Initialize_variable_-_subscriptionId": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
+                                        "name": "AllRecommendations",
+                                        "type": "array",
+                                        "value": []
+                                    }
+                                ]
+                            }
+                        },
+                        "Workflow_Info": {
+                            "runAfter": {},
+                            "type": "Compose",
+                            "inputs": "@workflow()"
+                        },
+                        "Compose_-_All_Recommendations": {
+                            "runAfter": {
+                                "For_each_-_subscription_loop": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Compose",
+                            "inputs": "@variables('AllRecommendations')"
+                        },
+                        "Send_Data": {
+                            "runAfter": {
+                                "Compose_-_All_Recommendations": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "ApiConnection",
+                            "inputs": {
+                                "host": {
+                                    "connection": {
+                                        "name": "@parameters('$connections')['azureloganalyticsdatacollector']['connectionId']"
+                                    }
+                                },
+                                "method": "post",
+                                "body": "@{outputs('Compose_-_All_Recommendations')}",
+                                "headers": {
+                                    "Log-Type": "@parameters('LogTableName')"
+                                },
+                                "path": "/api/logs"
+                            }
+                        }
+                    },
+                    "outputs": {}
+                },
+                "parameters": {
+                    "$connections": {
+                        "value": {
+                            "azureloganalyticsdatacollector": {
+                                "id": "[variables('azureLogAnalyticsApiId')]",
+                                "connectionId": "[parameters('loganalyticsconnectionid')]",
+                                "connectionName": "[variables('AzureLogAnalyticsConnectionName')]"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}
