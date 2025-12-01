@@ -1,0 +1,456 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "logicapp_name": {
+            "defaultValue": "la-a365ov-controlprofiles",
+            "type": "string"
+        },
+        "loganalyticsconnectionid": {
+            "type": "string",
+            "metadata": {
+                "description": "Resource ID of the existing Log Analytics Data Collector connection"
+            }
+        },
+        "keyvaultconnectionid": {
+            "type": "string",
+            "metadata": {
+                "description": "Resource ID of the existing Key Vault connection"
+            }
+        },
+        "ApplicationID": {
+            "type": "string"
+        }
+    },
+    "variables": {
+        "TenantID": "[tenant().tenantId]",
+        "azureLogAnalyticsApiId": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azureloganalyticsdatacollector')]",
+        "keyVaultApiId": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]",
+        "AzureLogAnalyticsConnectionName": "[concat('conn-a365ov-loganalytics-', guid(deployment().name))]",
+        "KeyVaultConnectionName": "[concat('conn-a365ov-keyvault-', guid(deployment().name))]"
+    },
+    "resources": [
+        {
+            "type": "Microsoft.Logic/workflows",
+            "apiVersion": "2017-07-01",
+            "name": "[parameters('logicapp_name')]",
+            "location": "[resourceGroup().location]",
+            "identity": {
+                "type": "SystemAssigned"
+            },
+            "properties": {
+                "state": "Enabled",
+                "definition": {
+                    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                        "TenantID": {
+                            "defaultValue": "[variables('TenantID')]",
+                            "type": "String"
+                        },
+                        "ApplicationID": {
+                            "defaultValue": "[parameters('ApplicationID')]",
+                            "type": "String"
+                        },
+                        "DelaySeconds": {
+                            "defaultValue": 2,
+                            "type": "Int"
+                        },
+                        "NextLink": {
+                            "defaultValue": "https://graph.microsoft.com/v1.0/security/secureScoreControlProfiles",
+                            "type": "String"
+                        },
+                        "LogTableName": {
+                            "defaultValue": "M365SecureScoreControlProfile",
+                            "type": "String"
+                        },
+                        "$connections": {
+                            "defaultValue": {},
+                            "type": "Object"
+                        }
+                    },
+                    "triggers": {
+                        "Recurrence": {
+                            "recurrence": {
+                                "interval": 1,
+                                "frequency": "Day",
+                                "timeZone": "Turkey Standard Time"
+                            },
+                            "evaluatedRecurrence": {
+                                "interval": 1,
+                                "frequency": "Day",
+                                "timeZone": "Turkey Standard Time"
+                            },
+                            "type": "Recurrence"
+                        }
+                    },
+                    "actions": {
+                        "Get_secret": {
+                            "runAfter": {},
+                            "type": "ApiConnection",
+                            "inputs": {
+                                "host": {
+                                    "connection": {
+                                        "name": "@parameters('$connections')['keyvault']['connectionId']"
+                                    }
+                                },
+                                "method": "get",
+                                "path": "/secrets/@{encodeURIComponent(parameters('ApplicationID'))}/value"
+                            },
+                            "runtimeConfiguration": {
+                                "secureData": {
+                                    "properties": [
+                                        "inputs",
+                                        "outputs"
+                                    ]
+                                }
+                            }
+                        },
+                        "Initialize_variable": {
+                            "runAfter": {
+                                "Get_secret": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
+                                        "name": "NextLink",
+                                        "type": "string",
+                                        "value": "@parameters('NextLink')"
+                                    }
+                                ]
+                            }
+                        },
+                        "Initialize_variable_1": {
+                            "runAfter": {
+                                "Initialize_variable": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
+                                        "name": "UserData",
+                                        "type": "array",
+                                        "value": []
+                                    }
+                                ]
+                            }
+                        },
+                        "Until": {
+                            "actions": {
+                                "HTTP": {
+                                    "type": "Http",
+                                    "inputs": {
+                                        "uri": "@variables('NextLink')",
+                                        "method": "GET",
+                                        "authentication": {
+                                            "type": "ActiveDirectoryOAuth",
+                                            "tenant": "@{parameters('TenantID')}",
+                                            "audience": "https://graph.microsoft.com",
+                                            "clientId": "@{parameters('ApplicationID')}",
+                                            "secret": "@{body('Get_secret')?['value']}"
+                                        }
+                                    },
+                                    "runtimeConfiguration": {
+                                        "contentTransfer": {
+                                            "transferMode": "Chunked"
+                                        }
+                                    }
+                                },
+                                "Parse_JSON": {
+                                    "runAfter": {
+                                        "HTTP": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "ParseJson",
+                                    "inputs": {
+                                        "content": "@body('HTTP')",
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "@@odata.context": {
+                                                    "type": "string"
+                                                },
+                                                "@@odata.nextLink": {
+                                                    "type": "string"
+                                                },
+                                                "value": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "id": {
+                                                                "type": "string"
+                                                            },
+                                                            "azureTenantId": {
+                                                                "type": "string"
+                                                            },
+                                                            "actionType": {
+                                                                "type": "string"
+                                                            },
+                                                            "actionUrl": {
+                                                                "type": "string"
+                                                            },
+                                                            "controlCategory": {
+                                                                "type": "string"
+                                                            },
+                                                            "title": {
+                                                                "type": "string"
+                                                            },
+                                                            "deprecated": {
+                                                                "type": "boolean"
+                                                            },
+                                                            "implementationCost": {
+                                                                "type": "string"
+                                                            },
+                                                            "lastModifiedDateTime": {},
+                                                            "maxScore": {
+                                                                "type": "integer"
+                                                            },
+                                                            "rank": {
+                                                                "type": "integer"
+                                                            },
+                                                            "remediation": {
+                                                                "type": "string"
+                                                            },
+                                                            "remediationImpact": {
+                                                                "type": "string"
+                                                            },
+                                                            "service": {
+                                                                "type": "string"
+                                            },
+                                                            "threats": {
+                                                                "type": "array",
+                                                                "items": {
+                                                                    "type": "string"
+                                                                }
+                                                            },
+                                                            "tier": {
+                                                                "type": "string"
+                                                            },
+                                                            "userImpact": {
+                                                                "type": [
+                                                                    "string",
+                                                                    "null"
+                                                                ]
+                                                            },
+                                                            "vendorInformation": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "provider": {
+                                                                        "type": "string"
+                                                                    },
+                                                                    "providerVersion": {},
+                                                                    "subProvider": {},
+                                                                    "vendor": {
+                                                                        "type": "string"
+                                                                    }
+                                                                }
+                                                            },
+                                                            "complianceInformation": {
+                                                                "type": "array"
+                                                            },
+                                                            "controlStateUpdates": {
+                                                                "type": "array",
+                                                                "items": {
+                                                                    "type": "object",
+                                                                    "properties": {
+                                                                        "assignedTo": {},
+                                                                        "comment": {
+                                                                            "type": [
+                                                                                "string",
+                                                                                "null"
+                                                                            ]
+                                                                        },
+                                                                        "state": {
+                                                                            "type": "string"
+                                                                        },
+                                                                        "updatedBy": {
+                                                                            "type": [
+                                                                                "string",
+                                                                                "null"
+                                                                            ]
+                                                                        },
+                                                                        "updatedDateTime": {
+                                                                            "type": [
+                                                                                "string",
+                                                                                "null"
+                                                                            ]
+                                                                        }
+                                                                    },
+                                                                    "required": [
+                                                                        "assignedTo",
+                                                                        "comment",
+                                                                        "state",
+                                                                        "updatedBy",
+                                                                        "updatedDateTime"
+                                                                    ]
+                                                                }
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "id",
+                                                            "azureTenantId",
+                                                            "actionType",
+                                                            "actionUrl",
+                                                            "controlCategory",
+                                                            "title",
+                                                            "deprecated",
+                                                            "implementationCost",
+                                                            "lastModifiedDateTime",
+                                                            "maxScore",
+                                                            "rank",
+                                                            "remediation",
+                                                            "remediationImpact",
+                                                            "service",
+                                                            "threats",
+                                                            "tier",
+                                                            "userImpact",
+                                                            "vendorInformation",
+                                                            "complianceInformation",
+                                                            "controlStateUpdates"
+                                                        ]
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "Update_Next__Page": {
+                                    "runAfter": {
+                                        "View_Next_Page": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                        "name": "NextLink",
+                                        "value": "@body('HTTP')?['@odata.nextLink']"
+                                    }
+                                },
+                                "Compose": {
+                                    "runAfter": {
+                                        "Parse_JSON": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "@union(variables('UserData'),body('Parse_JSON')?['value'])"
+                                },
+                                "Set_variable": {
+                                    "runAfter": {
+                                        "Compose": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                        "name": "UserData",
+                                        "value": "@outputs('Compose')"
+                                    }
+                                },
+                                "View_Next_Page": {
+                                    "runAfter": {
+                                        "Set_variable": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "@body('Parse_JSON')?['@@odata.nextLink']"
+                                },
+                                "Wait_for_Rate_Limit": {
+                                    "runAfter": {
+                                        "Update_Next__Page": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Wait",
+                                    "inputs": {
+                                        "interval": {
+                                            "count": "@parameters('DelaySeconds')",
+                                            "unit": "Second"
+                                        }
+                                    }
+                                }
+                            },
+                            "runAfter": {
+                                "Initialize_variable_1": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "expression": "@or(equals(variables('NextLink'),null),equals(variables('NextLink'),''))",
+                            "limit": {
+                                "count": 5000,
+                                "timeout": "PT1H"
+                            },
+                            "type": "Until"
+                        },
+                        "Send_Data": {
+                            "runAfter": {
+                                "Compose_UserData": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "ApiConnection",
+                            "inputs": {
+                                "host": {
+                                    "connection": {
+                                        "name": "@parameters('$connections')['azureloganalyticsdatacollector']['connectionId']"
+                                    }
+                                },
+                                "method": "post",
+                                "body": "@outputs('Compose_UserData')",
+                                "headers": {
+                                    "Log-Type": "@parameters('LogTableName')"
+                                },
+                                "path": "/api/logs"
+                            }
+                        },
+                        "Compose_UserData": {
+                            "runAfter": {
+                                "Until": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Compose",
+                            "inputs": "@variables('UserData')"
+                        }
+                    },
+                    "outputs": {}
+                },
+                "parameters": {
+                    "$connections": {
+                        "value": {
+                            "azureloganalyticsdatacollector": {
+                                "id": "[variables('azureLogAnalyticsApiId')]",
+                                "connectionId": "[parameters('loganalyticsconnectionid')]",
+                                "connectionName": "[variables('AzureLogAnalyticsConnectionName')]"
+                            },
+                            "keyvault": {
+                                "id": "[variables('keyVaultApiId')]",
+                                "connectionId": "[parameters('keyvaultconnectionid')]",
+                                "connectionName": "[variables('KeyVaultConnectionName')]",
+                                "connectionProperties": {
+                                    "authentication": {
+                                        "type": "ManagedServiceIdentity"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ],
+    "outputs": {
+        "logicAppSystemAssignedIdentityPrincipalId": {
+            "type": "string",
+            "value": "[reference(resourceId('Microsoft.Logic/workflows', parameters('logicapp_name')), '2017-07-01', 'full').identity.principalId]"
+        }
+    }
+}

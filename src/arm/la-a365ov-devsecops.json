@@ -1,0 +1,483 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+        "logicapp_name": {
+            "defaultValue": "la-a365ov-devsecops",
+            "type": "string"
+        },
+        
+        "loganalyticsconnectionid": {
+            "type": "string"
+        }
+    },
+    "variables": {
+        "TenantID": "[tenant().tenantId]",
+        "azureLogAnalyticsApiId": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azureloganalyticsdatacollector')]",
+        "AzureLogAnalyticsConnectionName": "[concat('conn-a365ov-loganalytics-', guid(deployment().name))]"
+    
+    },
+    "resources": [
+        {
+            "type": "Microsoft.Logic/workflows",
+            "apiVersion": "2017-07-01",
+            "name": "[parameters('logicapp_name')]",
+            "location": "[resourceGroup().location]",
+            "identity": {
+                "type": "SystemAssigned"
+            },
+            "properties": {
+                "state": "Enabled",
+                "definition": {
+                    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                        "Tenant ID": {
+                            "defaultValue": "[variables('TenantID')]",
+                            "type": "String"
+                        },
+                        "LogTableName": {
+                            "defaultValue": "DefenderRecommendations",
+                            "type": "String"
+                        },
+                        "$connections": {
+                            "defaultValue": {},
+                            "type": "Object"
+                        }
+                    },
+                    "triggers": {
+                        "Recurrence": {
+                            "recurrence": {
+                                "interval": 4,
+                                "frequency": "Hour",
+                                "timeZone": "Turkey Standard Time"
+                            },
+                            "evaluatedRecurrence": {
+                                "interval": 4,
+                                "frequency": "Hour",
+                                "timeZone": "Turkey Standard Time"
+                            },
+                            "type": "Recurrence"
+                        }
+                    },
+                    "actions": {
+                        "HTTP_-_Get_Subscriptions": {
+                            "runAfter": {
+                                "Workflow_Info": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Http",
+                            "inputs": {
+                                "uri": "https://management.azure.com/subscriptions?api-version=2020-01-01",
+                                "method": "GET",
+                                "authentication": {
+                                    "type": "ManagedServiceIdentity"
+                                }
+                            },
+                            "runtimeConfiguration": {
+                                "contentTransfer": {
+                                    "transferMode": "Chunked"
+                                }
+                            }
+                        },
+                        "Parse_JSON_-_Subscription_Response": {
+                            "runAfter": {
+                                "HTTP_-_Get_Subscriptions": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "ParseJson",
+                            "inputs": {
+                                "content": "@body('HTTP_-_Get_Subscriptions')",
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "value": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "id": {
+                                                        "type": "string"
+                                                    },
+                                                    "authorizationSource": {
+                                                        "type": "string"
+                                                    },
+                                                    "managedByTenants": {
+                                                        "type": "array"
+                                                    },
+                                                    "tags": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "Environment": {
+                                                                "type": "string"
+                                                            }
+                                                        }
+                                                    },
+                                                    "subscriptionId": {
+                                                        "type": "string"
+                                                    },
+                                                    "tenantId": {
+                                                        "type": "string"
+                                                    },
+                                                    "displayName": {
+                                                        "type": "string"
+                                                    },
+                                                    "state": {
+                                                        "type": "string"
+                                                    },
+                                                    "subscriptionPolicies": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "locationPlacementId": {
+                                                                "type": "string"
+                                                            },
+                                                            "quotaId": {
+                                                                "type": "string"
+                                                            },
+                                                            "spendingLimit": {
+                                                                "type": "string"
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                "required": [
+                                                    "id",
+                                                    "authorizationSource",
+                                                    "managedByTenants",
+                                                    "subscriptionId",
+                                                    "tenantId",
+                                                    "displayName",
+                                                    "state",
+                                                    "subscriptionPolicies"
+                                                ]
+                                            }
+                                        },
+                                        "count": {
+                                            "type": "object",
+                                            "properties": {
+                                                "type": {
+                                                    "type": "string"
+                                                },
+                                                "value": {
+                                                    "type": "integer"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "For_each_-_subscription_loop": {
+                            "foreach": "@body('Parse_JSON_-_Subscription_Response')?['value']",
+                            "actions": {
+                                "Compose_-_show_subscriptionid": {
+                                    "type": "Compose",
+                                    "inputs": "@items('For_each_-_subscription_loop')['subscriptionId']"
+                                },
+                                "Set_variable_-_subscriptionId": {
+                                    "runAfter": {
+                                        "Compose_-_Subscription_ResourceID": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                        "name": "subscriptionId",
+                                        "value": "@outputs('Compose_-_show_subscriptionid')"
+                                    }
+                                },
+                                "Compose_-_Subscription_displayName": {
+                                    "runAfter": {
+                                        "Compose_-_show_subscriptionid": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "@items('For_each_-_subscription_loop')['displayName']"
+                                },
+                                "Compose_-_Subscription_ResourceID": {
+                                    "runAfter": {
+                                        "Compose_-_Subscription_displayName": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "@items('For_each_-_subscription_loop')['id']"
+                                },
+                                "HTTP_-_Run_Query": {
+                                    "runAfter": {
+                                        "Compose_-_Query": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Http",
+                                    "inputs": {
+                                        "uri": "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01",
+                                        "method": "POST",
+                                        "body": {
+                                            "query": "@{outputs('Compose_-_Query')}",
+                                            "subscriptions": [
+                                                "@{outputs('Compose_-_show_current_subscriptionid')}"
+                                            ]
+                                        },
+                                        "authentication": {
+                                            "type": "ManagedServiceIdentity"
+                                        }
+                                    },
+                                    "runtimeConfiguration": {
+                                        "contentTransfer": {
+                                            "transferMode": "Chunked"
+                                        }
+                                    }
+                                },
+                                "Compose_-_Query": {
+                                    "runAfter": {
+                                        "Compose_-_show_current_subscriptionid": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "securityresources \n| where type == \"microsoft.security/assessments\"\n| extend properties = parse_json(properties)\n| where properties.displayName in  (\"Privileged containers should be avoided\",\"Azure registry container images should have vulnerabilities resolved\",\"Container images should be deployed from trusted registries only\",\"Container with privilege escalation should be avoided\",\"Container CPU and memory limits should be enforced\",\"Immutable (read-only) root filesystem should be enforced for containers\",\"Running containers as root user should be avoided\",\"Containers sharing sensitive host namespaces should be avoided\",\"Azure running container images should have vulnerabilities resolved\",\"[Preview] Containers running in Azure should have vulnerability findings resolved\",\"[Preview] Container images in Azure registry should have vulnerability findings resolved\",\"Kubernetes clusters should not use the default namespace\",\"Kubernetes API server should be configured with restricted access\",\"Kubernetes clusters should disable automounting API credentials\",\"Enforce SSL connection should be enabled for PostgreSQL database servers\",\"Redis Cache should allow access only via SSL\",\"Container registries should not allow unrestricted network access\",\"Container registries should use private link\",\"Key vaults should have soft delete enabled\",\"Key vaults should have purge protection enabled\",\"Key Vault secrets should have an expiration date\",\"Key Vault keys should have an expiration date\",\"Azure SQL Managed Instance authentication mode should be Azure Active Directory Only\",\"Managed identity should be used in function apps\",\"Managed identity should be used in web apps\",\"Machines should have secrets findings resolved\",\"App Configuration should use private link\",\"Web Application Firewall (WAF) should be enabled for Application Gateway\",\"Azure DDoS Protection Standard should be enabled\",\"Azure Database for PostgreSQL flexible server should have Microsoft Entra authentication only enabled\",\"Kubernetes clusters should be accessible only over HTTPS\",\"Function App should only be accessible over HTTPS\",\"Diagnostic logs in App Service should be enabled\",\"Geo-redundant backup should be enabled for Azure Database for PostgreSQL\",\"Azure Backup should be enabled for virtual machines\",\"Azure Cosmos DB accounts should have firewall rules\",\"Azure Database for PostgreSQL should have an Azure Active Directory administrator provisioned\",\"Azure SQL Database should have Azure Active Directory Only Authentication enabled\",\"torage account public access should be disallowed\",\"Storage accounts should restrict network access using virtual network rules\",\"Secure transfer to storage accounts should be enabled\",\"Storage account should use a private link connection\",\"Virtual networks should be protected by Azure Firewall\",\"Management ports should be closed on your virtual machines\",\"Machines should have vulnerability findings resolved\",\"SQL databases should have vulnerability findings resolved\",\"SQL servers on machines should have vulnerability findings resolved\",\"AKS nodes should have vulnerability findings resolved\",\"Vulnerabilities in security configuration on your Linux machines should be remediated (powered by Guest Configuration)\",\"Microsoft Defender for Key Vault should be enabled\",\"Microsoft Defender for Storage plan should be enabled with Malware Scanning and Sensitive Data Threat Detection\",\"Microsoft Defender for App Service should be enabled\",\"Microsoft Defender for SQL should be enabled for unprotected Azure SQL servers\",\"Microsoft Defender for Containers should be enabled\",\"Azure Kubernetes Service clusters should have Defender profile enabled\",\"Azure SQL Managed Instances should disable public network access\",\"Public network access should be disabled for PostgreSQL servers\",\"Azure Machine Learning Workspaces should disable public network access\",\"Azure Cosmos DB should disable public network access\",\"Public network access on Azure SQL Database should be disabled\",\"Storage account public access should be disallowed\",\"Internet-facing virtual machines should be protected with network security groups\",\"Non-internet-facing virtual machines should be protected with network security groups\",\"Subnets should be associated with a network security group\",\"All network ports should be restricted on network security groups associated to your virtual machine\",\"Network Watcher should be enabled\",\"Privileged roles should not have permanent access at the subscription and resource group level\",\"Management ports of virtual machines should be protected with just-in-time network access control\",\"Azure overprovisioned identities should have only the necessary permissions\",\"Microsoft Defender CSPM should be enabled\",\"Diagnostic logs in Event Hub should be enabled\",\"Resource logs in Azure Machine Learning Workspaces should be enabled\",\"Diagnostic logs in Key Vault should be enabled\",\"Diagnostic logs in Azure AI services resources should be enabled\",\"Diagnostic logs in Kubernetes services should be enabled\",\"Diagnostic logs in Service Bus should be enabled\",\"Diagnostic logs in Logic Apps should be enabled\")\n| project displayName = properties.displayName, name, status = properties.status.code, severity = properties.metadata.severity, ResourceId = properties.resourceDetails.ResourceId, ResourceType = properties.resourceDetails.ResourceType\n| where tostring(status) != 'NotApplicable'\n| extend urlextension = strcat(ResourceId, '/providers/Microsoft.Security/assessments/', name)\n| extend urlextension_unicode = replace_string(urlextension, '/','%2F')\n| extend assessmentUrl = strcat('https://portal.azure.com/#view/Microsoft_Azure_Security/Recommendation.ReactView/assessedResourceId/',urlextension_unicode)\n| project Recommendation = displayName, Status = status, Severity = severity, ResourceId,ResourceType, AssessmentId = name, AssessmentUrl = assessmentUrl"
+                                },
+                                "For_Each_-_Recommendations": {
+                                    "foreach": "@body('Parse_JSON_-_Body')?['data']",
+                                    "actions": {
+                                        "Compose_-_add_subscriptionId": {
+                                            "type": "Compose",
+                                            "inputs": "@setProperty(items('For_Each_-_Recommendations'),'subscriptionId',outputs('Compose_-_show_subscriptionid'))"
+                                        },
+                                        "Compose_-_add_subscription_displayName": {
+                                            "runAfter": {
+                                                "Compose_-_add_subscriptionId": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "Compose",
+                                            "inputs": "@setProperty(outputs('Compose_-_add_subscriptionId'),'subscriptionDisplayName',outputs('Compose_-_Subscription_displayName'))"
+                                        },
+                                        "Compose_-_add_subscription_resourceID": {
+                                            "runAfter": {
+                                                "Compose_-_add_subscription_displayName": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "Compose",
+                                            "inputs": "@setProperty(outputs('Compose_-_add_subscription_displayName'),'subscriptionResourceId',outputs('Compose_-_Subscription_ResourceID'))"
+                                        },
+                                        "Compose_-_add_workflow_run_id": {
+                                            "runAfter": {
+                                                "Compose_-_add_subscription_resourceID": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "Compose",
+                                            "inputs": "@setProperty(outputs('Compose_-_add_subscription_resourceID'),'runId',outputs('Workflow_Info')?['run']?['name'])"
+                                        },
+                                        "Append_to_array_-_AllRecommendations": {
+                                            "runAfter": {
+                                                "Compose_-_add_workflow_run_id": [
+                                                    "Succeeded"
+                                                ]
+                                            },
+                                            "type": "AppendToArrayVariable",
+                                            "inputs": {
+                                                "name": "AllRecommendations",
+                                                "value": "@outputs('Compose_-_add_workflow_run_id')"
+                                            }
+                                        }
+                                    },
+                                    "runAfter": {
+                                        "Parse_JSON_-_Body": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Foreach"
+                                },
+                                "Parse_JSON_-_Body": {
+                                    "runAfter": {
+                                        "HTTP_-_Run_Query": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "ParseJson",
+                                    "inputs": {
+                                        "content": "@body('HTTP_-_Run_Query')",
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "totalRecords": {
+                                                    "type": "integer"
+                                                },
+                                                "count": {
+                                                    "type": "integer"
+                                                },
+                                                "data": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "Recommendation": {
+                                                                "type": "string"
+                                                            },
+                                                            "Status": {
+                                                                "type": "string"
+                                                            },
+                                                            "Severity": {
+                                                                "type": "string"
+                                                            },
+                                                            "ResourceId": {
+                                                                "type": [
+                                                                    "string",
+                                                                    "null"
+                                                                ]
+                                                            },
+                                                            "ResourceType": {
+                                                                "type": [
+                                                                    "string",
+                                                                    "null"
+                                                                ]
+                                                            },
+                                                            "AssessmentId": {
+                                                                "type": "string"
+                                                            },
+                                                            "AssessmentUrl": {
+                                                                "type": "string"
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "Recommendation",
+                                                            "Status",
+                                                            "Severity",
+                                                            "AssessmentId",
+                                                            "AssessmentUrl"
+                                                        ]
+                                                    }
+                                                },
+                                                "facets": {
+                                                    "type": "array"
+                                                },
+                                                "resultTruncated": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                "Compose_-_show_current_subscriptionid": {
+                                    "runAfter": {
+                                        "Set_variable_-_subscriptionId": [
+                                            "Succeeded"
+                                        ]
+                                    },
+                                    "type": "Compose",
+                                    "inputs": "@outputs('Compose_-_show_subscriptionid')"
+                                }
+                            },
+                            "runAfter": {
+                                "Initialize_variable_-_AllRecommendations": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Foreach"
+                        },
+                        "Initialize_variable_-_subscriptionId": {
+                            "runAfter": {
+                                "Parse_JSON_-_Subscription_Response": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
+                                        "name": "subscriptionId",
+                                        "type": "string",
+                                        "value": "\"\""
+                                    }
+                                ]
+                            }
+                        },
+                        "Initialize_variable_-_AllRecommendations": {
+                            "runAfter": {
+                                "Initialize_variable_-_subscriptionId": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
+                                        "name": "AllRecommendations",
+                                        "type": "array",
+                                        "value": []
+                                    }
+                                ]
+                            }
+                        },
+                        "Workflow_Info": {
+                            "runAfter": {},
+                            "type": "Compose",
+                            "inputs": "@workflow()"
+                        },
+                        "Compose_-_All_Recommendations": {
+                            "runAfter": {
+                                "For_each_-_subscription_loop": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Compose",
+                            "inputs": "@variables('AllRecommendations')"
+                        },
+                        "Send_Data": {
+                            "runAfter": {
+                                "Filter_empty_resourceids": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "ApiConnection",
+                            "inputs": {
+                                "host": {
+                                    "connection": {
+                                        "name": "@parameters('$connections')['azureloganalyticsdatacollector']['connectionId']"
+                                    }
+                                },
+                                "method": "post",
+                                "body": "@{outputs('Compose_-_All_Recommendations')}",
+                                "headers": {
+                                    "Log-Type": "@parameters('LogTableName')"
+                                },
+                                "path": "/api/logs"
+                            }
+                        },
+                        "Filter_empty_resourceids": {
+                            "runAfter": {
+                                "Compose_-_All_Recommendations": [
+                                    "Succeeded"
+                                ]
+                            },
+                            "type": "Query",
+                            "inputs": {
+                                "from": "@outputs('Compose_-_All_Recommendations')",
+                                "where": "@and(not(equals(item()?['ResourceId'], null)), not(equals(item()?['ResourceId'], '')))"
+                            }
+                        }
+                    },
+                    "outputs": {}
+                },
+                "parameters": {
+                    "$connections": {
+                        "value": {
+                            "azureloganalyticsdatacollector": {
+                                "id": "[variables('azureLogAnalyticsApiId')]",
+                                "connectionId": "[parameters('loganalyticsconnectionid')]",
+                                "connectionName": "[variables('AzureLogAnalyticsConnectionName')]"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}
