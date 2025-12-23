@@ -141,7 +141,8 @@ $rootMg = $null
 
 foreach ($mgSummary in $mgList) {
     $mg = Get-AzManagementGroup -GroupName $mgSummary.Name -ErrorAction SilentlyContinue
-    if ($mg -and -not $mg.ParentId) {
+    #Write-host $Mg.ParentId
+    if ($mg -and ($Null -ne $mg.ParentId)) {
         $rootMg = $mg
         break
     }
