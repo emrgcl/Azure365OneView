@@ -131,7 +131,7 @@ else {
 # ------------------------------------------------------------
 Write-Host "`n=== Locating ROOT Management Group (ParentId = null) ===" -ForegroundColor Cyan
 
-$mgList = Get-AzManagementGroup
+$mgList = @(Get-AzManagementGroup)
 
 if (-not $mgList -or $mgList.Count -eq 0) {
     throw "No management groups returned. MGs may be disabled or you lack permission."
